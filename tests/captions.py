@@ -29,6 +29,8 @@ def verify(page, url, width, height):
     assert box.locator("p").evaluate("e=>e.scrollHeight<=e.clientHeight+1")
     box.evaluate("e=>e.scrollTop=0")
     page.locator(".latest").wait_for()
+    jump = page.locator(".latest").bounding_box()
+    assert jump["y"] + jump["height"] <= box.bounding_box()["y"] + 1
     snapshot("a1", text)
     snapshot("u1", text+"。")
     assert box.locator("p").all_text_contents() == [text+"。", text]
