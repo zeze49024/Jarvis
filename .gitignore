@@ -16,3 +16,10 @@ __pycache__/
 dist/
 build/
 artifacts/
+*.jks
+*.keystore
+*.properties.local
+.gradle/
+.kotlin/
+local.properties
+android/app/src/main/assets/

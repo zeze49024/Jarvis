@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+    id 'org.jetbrains.kotlin.android' version '2.2.20'
+}
+def secrets = new Properties()
+def keyFile = file(System.getProperty("user.home") + "/.jarvis/signing.properties")
+if (keyFile.exists()) keyFile.withInputStream { secrets.load(it) }
+android {
+    namespace 'com.zeze.jarvis'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.zeze.jarvis'
+        minSdk 29
+        targetSdk 36
+        versionCode 1
+        versionName '0.0.1-beta'
+    }
+    signingConfigs {
+        production {
+            storeFile new File(keyFile.parentFile,'jarvis.jks')
+            storePassword secrets.password
+            keyAlias 'jarvis'
+            keyPassword secrets.password
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.production } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = '17' }
+}
+dependencies {
+    implementation 'androidx.core:core:1.17.0'
+    implementation 'androidx.webkit:webkit:1.14.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
+tasks.register('web', Exec) {
+    workingDir '../../ui'
+    commandLine (System.getProperty('os.name').startsWith('Windows') ? 'npm.cmd' : 'npm'), 'run', 'build'
+}
+preBuild.dependsOn web

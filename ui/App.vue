@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import {computed,reactive,ref,watch,onMounted} from 'vue'
+import {GlassActionButton,GlassButton,GlassCard,GlassDialog,GlassSwitch,GlassTabs,GlassThinkingOrbs,GlassToaster,toast} from '@thegw/liquidglass-vue'
+import {Settings2,PhoneOff,Mic,MicOff,Video,VideoOff,SwitchCamera,Flashlight,X,ChevronRight,AudioLines,Volume2,KeyRound,Captions,CaptionsOff,ArrowUpCircle,ShieldCheck,Radio} from 'lucide-vue-next'
+import licenses from './licenses.txt?raw'
+const bridge=(window as any).Jarvis
+const prefs=reactive({...{theme:'system',voice:'mu',route:'speaker',glass:true,reduced:false,captions:true,front:false,mirror:true,channel:'beta',auto:true},...JSON.parse(localStorage.prefs||'{}')})
+watch(prefs,()=>localStorage.prefs=JSON.stringify(prefs))
+const s=reactive({dark:matchMedia('(prefers-color-scheme: dark)').matches,version:'0.0.1-beta',configured:false,phase:'idle',testing:false,seconds:0,muted:false,playing:false,camera:false,flash:false,testResult:'',serial:0,progress:-1,checking:false,usage:null as null|{audio:number,video:number}})
+const active=computed(()=>s.phase!=='idle'&&!s.testing)
+const live=computed(()=>s.phase==='live')
+const panel=ref(false),info=ref(''),update=ref<{tag:string,notes:string}>(),dialog=ref(false)
+const lines=ref<{id:string,text:string,you:boolean}[]>([])
+const light=computed(()=>prefs.theme==='light'||(prefs.theme==='system'&&!s.dark))
+const reduced=ref(matchMedia('(prefers-reduced-motion: reduce)').matches)
+const still=computed(()=>!prefs.glass||prefs.reduced||reduced.value)
+const time=(n:number)=>[Math.floor(n/60),n%60].map(v=>String(v).padStart(2,'0')).join(':')
+const state=computed(()=>live.value?(s.playing?'正在回答':s.muted?'已静音':'正在聆听'):({connecting:'正在连接',reconnecting:'正在重连',closing:'正在结束'} as Record<string,string>)[s.phase])
+const routes=[['speaker','扬声器'],['ear','听筒'],['headset','耳机']]
+const options=(pairs:string[][])=>pairs.map(([value,label])=>({value,label}))
+function send(action:string,data={}) {bridge?.postMessage(JSON.stringify({action,...data}))}
+function theme(){document.documentElement.classList.toggle('dark',!light.value);document.documentElement.dataset.theme=light.value?'light':'dark';send('theme',{light:light.value})}
+watch(light,theme,{immediate:true})
+function check(manual=true){s.checking=manual;send('check',{beta:prefs.channel==='beta',manual})}
+function call(){
+ if(!s.configured){panel.value=true;return}
+ send('startCall',{voice:prefs.voice,route:prefs.route,front:prefs.front,mirror:prefs.mirror})
+}
+const controls=computed(()=>[{label:s.muted?'取消静音':'静音',value:'setMuted'},{label:s.camera?'关闭视频':'视频',value:'setCameraEnabled'},{label:'音频输出',value:'route'}])
+watch(()=>prefs.captions,enabled=>{if(!enabled)lines.value=[]})
+const routing=ref(false)
+function control(value:string){if(value==='route')routing.value=!routing.value;else send(value,{enabled:!s.camera})}
+watch(()=>prefs.route,route=>{if(live.value)send('route',{route})})
+function close(){if(info.value)info.value='';else if(panel.value)panel.value=false;else if(dialog.value)dialog.value=false;else send('exit')}
+let y=0,autoChecked=false
+function receive(e:MessageEvent){
+ const m=JSON.parse(e.data)
+ if(m.serial!==undefined && m.serial<s.serial)return
+ if(m.version&&prefs.auto&&!autoChecked){autoChecked=true;check(false)}
+ if(m.insets)m.insets.forEach((v:number,i:number)=>document.documentElement.style.setProperty('--i'+i,v+'px'))
+ if(m.back)close()
+ if(m.version&&!localStorage.prefs)prefs.channel=m.version.includes('-')?'beta':'stable'
+ if(m.notice)toast(m.notice)
+ if(m.update){update.value=m.update;dialog.value=true}
+ if(prefs.captions && m.line && m.line.text){
+   const list=lines.value.filter(x=>x.id!==m.line.id)
+   lines.value=[...list,m.line].slice(-3)
+ }
+ if(m.phase==='idle'){lines.value=[];routing.value=false}
+ if(m.phase==='connecting')s.usage=null
+ for(const k of Object.keys(s))if(k in m)Object.assign(s,{[k]:m[k]})
+}
+onMounted(()=>{
+ if(bridge){bridge.onmessage=receive;send('ready');theme();}
+ document.addEventListener('webglcontextlost',()=>reduced.value=true,true)
+ let start=performance.now(),frames=0
+ function measure(t:number){frames++;if(t-start<3500)requestAnimationFrame(measure);else if(!document.hidden&&frames<65)reduced.value=true}
+ requestAnimationFrame(measure)
+})
+</script>
+
+<template>
+<main :class="{still,active,video:s.camera}">
+ <header :style="{visibility:panel?'hidden':'visible'}">
+  <div class="brand"><AudioLines :size="22" :stroke-width="2.5"/>Jarvis</div>
+  <span v-if="active" class="timer">{{time(s.seconds)}}</span>
+  <GlassButton v-else aria-label="设置" material="tinted" class="gear circle neutral" size="lg" @click="panel=true"><Settings2 :size="22"/></GlassButton>
+ </header>
+ <section class="hero">
+  <div class="orb" :class="{talk:s.playing}" aria-hidden="true">
+   <div class="aura"></div>
+   <svg viewBox="0 0 300 300" class="silk">
+    <defs><linearGradient id="ray" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#bffaff"/><stop offset=".36" stop-color="#44d5ff"/><stop offset=".62" stop-color="#6879ff"/><stop offset="1" stop-color="#f8aeff"/></linearGradient></defs>
+    <g fill="none" stroke="url(#ray)" stroke-width=".9">
+     <path v-for="n in 46" :key="n" :transform="'rotate('+(n*3.91)+' 150 150)'" :opacity=".22+.24*Math.sin(n/15)**2" :d="'M150 26 C '+(270-n)+' 19 298 '+(206-n)+' 200 252 S 12 211 43 '+(105+n)+' Q 63 43 150 26Z'"/>
+    </g>
+   </svg>
+   <GlassThinkingOrbs :size="60" color="#edfaff" :paused="still||panel" :state="live?(s.playing?'working':'listening'):active?'connecting':'idle'"/>
+  </div>
+  <h1>{{active?state:'我是 Jarvis。'}}</h1>
+  <p v-if="!active">你可以直接说，也可以让我看看。</p>
+  <p v-else-if="s.camera">摄像头已开启</p>
+ </section>
+ <section class="lower">
+  <div class="conversation" aria-live="polite" v-if="active&&prefs.captions&&lines.length">
+   <div class="bubble" v-for="line in lines" :key="line.id" :class="{mine:line.you}">
+    <span class="sr-only">{{line.you?'你':'Jarvis'}}</span>
+    <p>{{line.text}}</p>
+   </div>
+  </div>
+  <p v-if="!active&&s.usage" class="small">上次服务端用量 · 语音 {{time(s.usage.audio/1000|0)}} · 视频 {{time(s.usage.video/1000|0)}}</p>
+  <div v-if="active" class="extra">
+    <GlassTabs v-if="routing" v-model="prefs.route" :options="options(routes)"/>
+    <template v-else-if="s.camera"><GlassButton size="lg" class="circle" @click="send('flip')" aria-label="切换摄像头"><SwitchCamera/></GlassButton><GlassButton size="lg" class="circle" @click="send('torch')" aria-label="补光" :class="{on:s.flash}"><Flashlight/></GlassButton></template>
+  </div>
+  <div class="dock" v-if="active">
+   <template v-if="live">
+    <GlassButton v-for="(o,index) in controls" :key="o.value" :aria-label="o.label" class="circle" size="lg" :material="[s.muted,s.camera,routing][index]?'tinted':'clear'" :class="{blue:[s.muted,s.camera,routing][index]}" @click="control(o.value)">
+     <component :is="[s.muted?MicOff:Mic,s.camera?VideoOff:Video,Volume2][index]" :size="21"/>
+    </GlassButton>
+    <GlassButton :material="prefs.captions?'tinted':'clear'" size="lg" class="circle" :class="{blue:prefs.captions}" :aria-label="prefs.captions?'关闭字幕':'显示字幕'" :aria-pressed="prefs.captions" @click="prefs.captions=!prefs.captions"><component :is="prefs.captions?Captions:CaptionsOff" :size="21"/></GlassButton>
+   </template>
+   <GlassButton material="tinted" size="lg" class="hang" @click="send('endCall')"><PhoneOff :size="18"/>挂断</GlassButton>
+  </div>
+  <template v-else>
+   <GlassActionButton material="tinted" size="lg" class="start blue" :disabled="s.testing" :reset-after="2400" :action="call" label="开始通话" success-label="开始通话"><template #icon><Mic :size="21"/></template>开始通话</GlassActionButton>
+   <button class="hint" @click="panel=true"><KeyRound :size="14"/>{{s.configured?'API Key 已配置':'首次使用，请先配置 API Key'}}<ChevronRight :size="14"/></button>
+  </template>
+ </section>
+ <Transition name="up">
+ <div class="shade" v-if="panel" @click.self="panel=false">
+ <article>
+  <div class="handle" @touchstart="y=$event.touches[0].clientY" @touchend="$event.changedTouches[0].clientY-y>42 && (panel=false)">
+   <i></i><strong>{{info||'设置'}}</strong><button class="dismiss circle" type="button" @click="close" aria-label="关闭"><X :size="20"/></button>
+  </div>
+  <div class="scroll" v-if="!info">
+   <h2><KeyRound/>API 服务</h2>
+   <GlassCard class="group"><div class="rows">
+    <button @click="send('openKeySettings')" :disabled="s.testing">API Key <span>{{s.configured?'已配置':'未配置'}} <ChevronRight/></span></button>
+    <button :disabled="!s.configured||s.testing" @click="send('testConnection')">测试连接 <span>{{s.testing?'测试中…':s.testResult}}<ChevronRight/></span></button>
+    <div>当前模型 <span>MOSS-Live 1.1</span></div>
+   </div></GlassCard>
+   <small>测试不上传音视频，可能计入 MOSS 用量。</small>
+   <h2><Settings2/>个性化</h2>
+   <GlassCard class="group"><div class="rows">
+    <div>外观<GlassTabs v-model="prefs.theme" :options="options([['system','系统'],['light','浅色'],['dark','深色']])"/></div>
+    <div>音色<GlassTabs v-model="prefs.voice" :options="options([['mu','沐沐'],['nuan','暖暖'],['default','默认']])"/></div>
+    <div>液态玻璃效果<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" v-model="prefs.glass" aria-label="液态玻璃效果"/></div>
+    <div>减少动态效果<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" aria-label="减少动态效果" v-model="prefs.reduced"/></div>
+   </div></GlassCard>
+   <h2><Radio/>通话</h2>
+   <GlassCard class="group"><div class="rows">
+    <div>实时字幕<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" aria-label="实时字幕" v-model="prefs.captions"/></div>
+    <div>默认前置摄像头<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" aria-label="默认前置摄像头" v-model="prefs.front"/></div>
+    <div>前置预览镜像<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" aria-label="前置预览镜像" v-model="prefs.mirror"/></div>
+    <div>输出<GlassTabs v-model="prefs.route" :options="options(routes)"/></div>
+   </div></GlassCard>
+   <h2><ArrowUpCircle/>应用更新</h2>
+   <GlassCard class="group"><div class="rows">
+    <div>当前版本<span>V{{s.version}}</span></div>
+    <div>更新渠道<GlassTabs v-model="prefs.channel" :options="options([['stable','正式版'],['beta','测试版']])"/></div>
+    <div>每天自动检查<GlassSwitch size="sm" :theme="light?'light':'dark'" label="" aria-label="每天自动检查" v-model="prefs.auto"/></div>
+    <button @click="check()" :disabled="s.checking">{{s.checking?'检查中…':'检查更新'}}<ChevronRight/></button>
+   </div></GlassCard>
+   <h2><ShieldCheck/>关于</h2>
+   <GlassCard class="group"><div class="rows"><button v-for="item in ['隐私说明','开源许可','GitHub 仓库']" :key="item" @click="item.startsWith('Git')?send('github'):info=item">{{item}}<ChevronRight/></button></div></GlassCard>
+  </div>
+  <div class="scroll copy" v-else>{{info==='开源许可'?licenses:'密钥由 Android Keystore 保护，仅用于直连 MOSS。语音和主动开启的摄像头画面发送至 MOSS，云端处理遵循其政策。通话结束后不保存媒体和字幕。费用以你的 MOSS 账单为准。清除本地密钥不会撤销服务端密钥。检查更新会连接 GitHub，可关闭每日自动检查。'}}</div>
+ </article></div>
+ </Transition>
+ <GlassDialog v-if="update&&!active" v-model="dialog" :title="'发现新版本 '+update.tag" modal>
+   <div class="notes">{{update.notes}}</div>
+   <template #actions><button @click="dialog=false;send('skip')">跳过此版本</button><button @click="dialog=false">稍后提醒</button><button @click="dialog=false;send('download')">下载安装</button></template>
+ </GlassDialog>
+ <div class="progress" v-if="s.progress>=0">正在下载 {{s.progress}}%<progress :value="s.progress" max="100"/></div>
+ <GlassToaster side="top" :offset="86"/>
+</main>
+</template>
