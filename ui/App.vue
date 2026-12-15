@@ -6,11 +6,34 @@ import licenses from './licenses.txt?raw'
 const bridge=(window as any).Jarvis
 const prefs=reactive({...{theme:'system',voice:'mu',route:'speaker',glass:true,reduced:false,captions:true,front:false,mirror:true,channel:'beta',auto:true},...JSON.parse(localStorage.prefs||'{}')})
 watch(prefs,()=>localStorage.prefs=JSON.stringify(prefs))
-const s=reactive({dark:matchMedia('(prefers-color-scheme: dark)').matches,version:'0.0.1-beta',configured:false,phase:'idle',testing:false,seconds:0,muted:false,playing:false,camera:false,flash:false,testResult:'',serial:0,progress:-1,checking:false,usage:null as null|{audio:number,video:number}})
+const s=reactive({dark:matchMedia('(prefers-color-scheme: dark)').matches,version:'0.0.1-beta2',configured:false,phase:'idle',testing:false,seconds:0,muted:false,playing:false,camera:false,flash:false,testResult:'',serial:0,progress:-1,checking:false,usage:null as null|{audio:number,video:number}})
 const active=computed(()=>s.phase!=='idle'&&!s.testing)
 const live=computed(()=>s.phase==='live')
 const panel=ref(false),info=ref(''),update=ref<{tag:string,notes:string}>(),dialog=ref(false)
 const lines=ref<{id:string,text:string,you:boolean}[]>([])
+const transcript=ref<HTMLElement>()
+const following=ref(true)
+
+function jumpToLatest(){
+ const box=transcript.value
+ following.value=true
+ if(box)box.scrollTop=box.scrollHeight
+}
+function trackPosition(){
+ const box=transcript.value
+ if(box)following.value=box.scrollHeight-box.clientHeight-box.scrollTop<=4
+}
+watch(transcript,(box,_,cleanup)=>{
+ if(!box)return
+ jumpToLatest()
+ const resize=new ResizeObserver(()=>{if(following.value)jumpToLatest()})
+ resize.observe(box)
+ cleanup(()=>resize.disconnect())
+},{flush:'post'})
+watch(lines,()=>{
+ if(!lines.value.length)following.value=true
+ if(following.value)jumpToLatest()
+},{flush:'post'})
 const light=computed(()=>prefs.theme==='light'||(prefs.theme==='system'&&!s.dark))
 const reduced=ref(matchMedia('(prefers-reduced-motion: reduce)').matches)
 const still=computed(()=>!prefs.glass||prefs.reduced||reduced.value)
@@ -43,8 +66,12 @@ function receive(e:MessageEvent){
  if(m.notice)toast(m.notice)
  if(m.update){update.value=m.update;dialog.value=true}
  if(prefs.captions && m.line && m.line.text){
-   const list=lines.value.filter(x=>x.id!==m.line.id)
-   lines.value=[...list,m.line].slice(-3)
+   // MOSS sends snapshots. Late corrections keep their original position.
+   const list=lines.value.slice()
+   const index=list.findIndex(x=>x.id===m.line.id)
+   if(index<0)list.push(m.line)
+   else list[index]=m.line
+   lines.value=list.slice(following.value?-3:-12)
  }
  if(m.phase==='idle'){lines.value=[];routing.value=false}
  if(m.phase==='connecting')s.usage=null
@@ -82,11 +109,14 @@ onMounted(()=>{
   <p v-else-if="s.camera">摄像头已开启</p>
  </section>
  <section class="lower">
-  <div class="conversation" aria-live="polite" v-if="active&&prefs.captions&&lines.length">
+  <div class="caption-area" v-if="active&&prefs.captions&&lines.length">
+   <div class="conversation" ref="transcript" @scroll.passive="trackPosition" role="log" aria-label="实时字幕" tabindex="0">
    <div class="bubble" v-for="line in lines" :key="line.id" :class="{mine:line.you}">
     <span class="sr-only">{{line.you?'你':'Jarvis'}}</span>
     <p>{{line.text}}</p>
    </div>
+  </div>
+   <button v-if="!following" class="latest" @click="jumpToLatest">↓ 回到最新</button>
   </div>
   <p v-if="!active&&s.usage" class="small">上次服务端用量 · 语音 {{time(s.usage.audio/1000|0)}} · 视频 {{time(s.usage.video/1000|0)}}</p>
   <div v-if="active" class="extra">
