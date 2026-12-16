@@ -1,13 +1,24 @@
 <script setup lang="ts">
 import {computed,reactive,ref,watch,onMounted} from 'vue'
 import {GlassButton,GlassCard,GlassDialog,GlassSwitch,GlassTabs,GlassThinkingOrbs,GlassToaster,toast} from '@thegw/liquidglass-vue'
-import {Settings2,Phone,PhoneOff,Mic,MicOff,Video,VideoOff,SwitchCamera,Flashlight,X,ChevronRight,AudioLines,Volume2,ArrowDown,KeyRound,Captions,CaptionsOff,ArrowUpCircle,ShieldCheck,Radio} from 'lucide-vue-next'
+import {Settings2,Phone,PhoneOff,Copy,Mic,MicOff,Video,VideoOff,SwitchCamera,Flashlight,X,ChevronRight,AudioLines,Volume2,ArrowDown,KeyRound,Captions,CaptionsOff,ArrowUpCircle,ShieldCheck,Radio} from 'lucide-vue-next'
 import licenses from './licenses.txt?raw'
 const bridge=(window as any).Jarvis
 const prefs=reactive({...{theme:'system',voice:'mu',route:'speaker',glass:true,reduced:false,captions:true,front:false,mirror:true,channel:'beta',auto:true},...JSON.parse(localStorage.prefs||'{}')})
 watch(prefs,()=>localStorage.prefs=JSON.stringify(prefs))
-const s=reactive({dark:matchMedia('(prefers-color-scheme: dark)').matches,version:'0.0.1-beta3',configured:false,phase:'idle',testing:false,seconds:0,muted:false,playing:false,camera:false,flash:false,testResult:'',serial:0,progress:-1,checking:false,usage:null as null|{audio:number,video:number}})
-const active=computed(()=>s.phase!=='idle'&&!s.testing)
+const s=reactive({dark:matchMedia('(prefers-color-scheme: dark)').matches,version:'0.0.1-beta4',configured:false,phase:'idle',testing:false,seconds:0,muted:false,playing:false,camera:false,flash:false,testResult:'',serial:0,progress:-1,checking:false,attempt:0})
+type Summary={reason:string,mode:string,seconds:number,copyable:boolean,usage?:{audio:number,video:number,partial:boolean}}
+const summary=ref<Summary>()
+function done(){
+ summary.value=undefined
+ send('dismissSummary')
+}
+function restart(){
+ if(s.phase!=='idle')return
+ done()
+ call()
+}
+const active=computed(()=>s.phase!=='idle'&&!s.testing&&s.phase!=='closing')
 const live=computed(()=>s.phase==='live')
 const panel=ref(false),info=ref(''),update=ref<{tag:string,notes:string}>(),dialog=ref(false)
 const lines=ref<{id:string,text:string,you:boolean}[]>([])
@@ -39,7 +50,7 @@ const reduced=ref(matchMedia('(prefers-reduced-motion: reduce)').matches)
 const lowFps=ref(false)
 const still=computed(()=>!prefs.glass||prefs.reduced||reduced.value)
 const time=(n:number)=>[Math.floor(n/60),n%60].map(v=>String(v).padStart(2,'0')).join(':')
-const state=computed(()=>live.value?(s.playing?'正在回答':s.muted?'已静音':'正在聆听'):({connecting:'正在连接',reconnecting:'正在重连',closing:'正在结束'} as Record<string,string>)[s.phase])
+const state=computed(()=>live.value?(s.playing?'正在回答':s.muted?'已静音':'正在聆听'):({connecting:'正在连接',waiting:'正在重连',restoring:'正在重连',closing:'正在结束'} as Record<string,string>)[s.phase])
 const routes=[['speaker','扬声器'],['ear','听筒'],['headset','耳机']]
 const options=(pairs:string[][])=>pairs.map(([value,label])=>({value,label}))
 function send(action:string,data={}) {bridge?.postMessage(JSON.stringify({action,...data}))}
@@ -55,7 +66,7 @@ watch(()=>prefs.captions,enabled=>{if(!enabled)lines.value=[]})
 const routing=ref(false)
 function control(value:string){if(value==='route')routing.value=!routing.value;else send(value,{enabled:!s.camera})}
 watch(()=>prefs.route,route=>{if(live.value)send('route',{route})})
-function close(){if(info.value)info.value='';else if(panel.value)panel.value=false;else if(dialog.value)dialog.value=false;else send('exit')}
+function close(){if(summary.value)done();else if(info.value)info.value='';else if(panel.value)panel.value=false;else if(dialog.value)dialog.value=false;else send('exit')}
 let y=0,autoChecked=false
 function receive(e:MessageEvent){
  const m=JSON.parse(e.data)
@@ -74,8 +85,11 @@ function receive(e:MessageEvent){
    else list[index]=m.line
    lines.value=list.slice(following.value?-3:-12)
  }
- if(m.phase==='idle'){lines.value=[];routing.value=false}
- if(m.phase==='connecting')s.usage=null
+ if(m.phase==='idle')lines.value=[]
+ if(m.phase && m.phase!=='live')routing.value=false
+ if(m.phase==='connecting'||m.clearSummary)summary.value=undefined
+ if(m.summary)summary.value=m.summary
+ if(m.clearSummary||m.summary){lines.value=[];routing.value=false}
  for(const k of Object.keys(s))if(k in m)Object.assign(s,{[k]:m[k]})
 }
 onMounted(()=>{
@@ -89,6 +103,34 @@ onMounted(()=>{
 
 <template>
 <main :class="{still,lowFps,active,video:s.camera,reading:active&&prefs.captions&&lines.length>0}">
+ <section class="result" v-if="summary" aria-label="通话结果">
+  <GlassCard class="result-card">
+   <div class="report">
+    <PhoneOff :size="26"/>
+    <h1>{{summary.reason?'通话中断':'通话结束'}}</h1>
+    <p v-if="summary.reason" class="reason">{{summary.reason}}</p>
+    <strong>{{time(summary.seconds)}}</strong>
+    <p>{{summary.mode}} · 本地连接时长</p>
+    <div v-if="summary.usage" class="receipt">
+     <b>{{summary.usage.partial?'部分用量':'服务端用量'}}</b>
+     <span>语音 {{time(Math.floor(summary.usage.audio/1000))}} · 视频 {{time(Math.floor(summary.usage.video/1000))}}</span>
+     <small v-if="summary.usage.partial">仅包含收到回执的连接段</small>
+    </div>
+    <small v-else>{{s.phase==='closing'?'等待服务端回执…':'未收到有效用量回执'}}</small>
+    <small>本地计时不等于计费时长</small>
+    <div class="result-actions">
+     <GlassButton :disabled="!summary.copyable" @click="send('copyTranscript')"><template #icon><Copy/></template>复制字幕</GlassButton>
+     <GlassButton material="tinted" class="blue" @click="done">完成</GlassButton>
+    </div>
+    <small v-if="summary.copyable">字幕可能含有个人信息，完成后将清除</small>
+    <template v-if="summary.reason">
+     <button class="retry" :disabled="s.phase!=='idle'" @click="restart">重新发起通话</button>
+     <small>新通话不会延续原会话的上下文</small>
+    </template>
+   </div>
+  </GlassCard>
+ </section>
+ <template v-else>
  <header :style="{visibility:panel?'hidden':'visible'}">
   <div class="brand"><AudioLines :size="23" :stroke-width="2.3"/>Jarvis</div>
   <span v-if="active" class="timer" :class="{connected:live}"><i/>{{time(s.seconds)}}</span>
@@ -101,7 +143,9 @@ onMounted(()=>{
   </div>
   <div class="intro">
    <h1>{{active?state:'我是 Jarvis'}}</h1>
-   <p v-if="!active">你可以直接说，也可以让我看看。</p>
+   <p v-if="s.phase==='waiting'">等待网络恢复 · 可随时挂断</p>
+   <p v-else-if="s.phase==='restoring'">正在接回原会话 · 第 {{s.attempt}} / 3 次</p>
+   <p v-else-if="!active">你可以直接说，也可以让我看看。</p>
    <p v-else-if="s.camera||s.muted&&s.playing">{{[s.camera?'摄像头已开启':'',s.muted&&s.playing?'麦克风已静音':''].filter(Boolean).join(' · ')}}</p>
   </div>
  </section>
@@ -115,8 +159,7 @@ onMounted(()=>{
   </div>
    <button v-if="!following" class="latest" @click="jumpToLatest"><ArrowDown :size="14"/>回到最新</button>
   </div>
-  <p v-if="!active&&s.usage" class="small">上次服务端用量 · 语音 {{time(s.usage.audio/1000|0)}} · 视频 {{time(s.usage.video/1000|0)}}</p>
-  <div v-if="active" class="extra">
+  <div v-if="live" class="extra">
     <GlassTabs v-if="routing" label="音频输出" v-model="prefs.route" :options="options(routes)"/>
     <template v-else-if="s.camera"><GlassButton size="lg" class="circle" @click="send('flip')" aria-label="切换摄像头"><SwitchCamera/></GlassButton><GlassButton size="lg" class="circle" @click="send('torch')" aria-label="补光" :class="{on:s.flash}"><Flashlight/></GlassButton></template>
   </div>
@@ -140,12 +183,12 @@ onMounted(()=>{
     </div>
    </template>
    <div class="tool">
-    <GlassButton material="tinted" size="lg" :disabled="s.phase==='closing'" :aria-label="live?'挂断':'取消'" class="hang circle" @click="send('endCall')"><PhoneOff/></GlassButton>
-    <span>{{live?'挂断':s.phase==='closing'?'结束中':'取消'}}</span>
+    <GlassButton material="tinted" size="lg" :disabled="s.phase==='closing'" :aria-label="s.phase==='connecting'?'取消':'挂断'" class="hang circle" @click="send('endCall')"><PhoneOff/></GlassButton>
+    <span>{{s.phase==='closing'?'结束中':s.phase==='connecting'?'取消':'挂断'}}</span>
    </div>
   </div>
   <template v-else>
-   <GlassButton material="tinted" size="lg" class="start blue" icon-position="start" :disabled="s.testing" @click="call">
+   <GlassButton material="tinted" size="lg" class="start blue" icon-position="start" :disabled="s.testing||s.phase==='closing'" @click="call">
     <template #icon><Phone :size="20"/></template>{{s.configured?'开始通话':'配置 API Key'}}
    </GlassButton>
    <button class="hint" @click="panel=true"><span v-if="s.configured" class="ready"/> {{s.configured?'MOSS-Live 1.1':'首次使用需配置 MOSS 密钥'}}<ChevronRight :size="14"/></button>
@@ -189,10 +232,11 @@ onMounted(()=>{
    <h2><ShieldCheck/>关于</h2>
    <GlassCard class="group"><div class="rows"><button v-for="item in ['隐私说明','开源许可','GitHub 仓库']" :key="item" @click="item.startsWith('Git')?send('github'):info=item">{{item}}<ChevronRight/></button></div></GlassCard>
   </div>
-  <div class="scroll copy" v-else>{{info==='开源许可'?licenses:'密钥由 Android Keystore 保护，仅用于直连 MOSS。语音和主动开启的摄像头画面发送至 MOSS，云端处理遵循其政策。通话结束后不保存媒体和字幕。费用以你的 MOSS 账单为准。清除本地密钥不会撤销服务端密钥。检查更新会连接 GitHub，可关闭每日自动检查。'}}</div>
+  <div class="scroll copy" v-else>{{info==='开源许可'?licenses:'密钥由 Android Keystore 保护，仅用于直连 MOSS。语音和主动开启的摄像头画面发送至 MOSS，云端处理遵循其政策。关闭实时字幕只影响显示，字幕终稿仅在本次通话和结束卡中临时保留。点击复制会写入系统剪贴板，关闭结束卡或退后台清除应用内文本。费用以你的 MOSS 账单为准。清除本地密钥不会撤销服务端密钥。检查更新会连接 GitHub，可关闭每日自动检查。'}}</div>
  </article></div>
  </Transition>
- <GlassDialog v-if="update&&!active" v-model="dialog" :title="'发现新版本 '+update.tag" modal>
+ </template>
+ <GlassDialog v-if="update&&!active&&!summary" v-model="dialog" :title="'发现新版本 '+update.tag" modal>
    <div class="notes">{{update.notes}}</div>
    <template #actions><button @click="dialog=false;send('skip')">跳过此版本</button><button @click="dialog=false">稍后提醒</button><button @click="dialog=false;send('download')">下载安装</button></template>
  </GlassDialog>

@@ -25,6 +25,7 @@ class MainActivity:Activity() {
     private val prefs by lazy { getSharedPreferences("consent",0) }
     private var bridge:JavaScriptReplyProxy?=null
     private var pending:JSONObject?=null
+    private var pendingCamera:okhttp3.WebSocket?=null
     private var foreground=false
     private val origin="https://appassets.androidplatform.net"
     private fun emit(o:JSONObject) { if(!isDestroyed) runCatching { bridge?.postMessage(o.toString()) } }
@@ -80,6 +81,18 @@ class MainActivity:Activity() {
         }
         web.loadUrl("$origin/assets/index.html")
     }
+    fun canCapture()=foreground && getSystemService(PowerManager::class.java).isInteractive &&
+        !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun copyTranscript() {
+        val text=call.transcript()
+        if(text.isEmpty()) return
+        val clip=ClipData.newPlainText("Jarvis",text)
+        clip.description.extras=PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE",true) }
+        runCatching { getSystemService(ClipboardManager::class.java).setPrimaryClip(clip) }
+            .onFailure { return notice("系统无法复制此段字幕，可能超出剪贴板容量") }
+        notice("字幕已复制，可能含有个人信息")
+    }
     private fun action(o:JSONObject) {
         when(o.optString("action")) {
             "ready" -> sync()
@@ -93,13 +106,15 @@ class MainActivity:Activity() {
             "startCall" -> if(vault.configured && !call.busy) {
                 if(prefs.getBoolean("accepted",false)) permit(1,o)
                 else AlertDialog.Builder(this).setTitle("开始首次通话？")
-                    .setMessage("语音和你主动开启的摄像头画面将发送给 MOSS 云服务。数据处理遵循 MOSS 政策，用量计入你的账户，视频开启后可能计费。应用不保存音视频或字幕历史。")
+                    .setMessage("语音和你主动开启的摄像头画面将发送给 MOSS 云服务。数据处理遵循 MOSS 政策，用量计入你的账户，视频开启后可能计费。应用不保存音视频或字幕历史。字幕终稿在本次通话结束卡关闭或退后台后清除。")
                     .setNegativeButton("取消",null).setPositiveButton("同意并继续") { _,_ ->
                         prefs.edit().putBoolean("accepted",true).apply()
                         permit(1,o)
                     }.show()
             }
             "endCall" -> call.end()
+            "copyTranscript" -> copyTranscript()
+            "dismissSummary" -> call.dismiss()
             "setMuted" -> call.mute()
             "setCameraEnabled" -> if(call.live) { if(o.optBoolean("enabled")) permit(2,o) else call.camera(false) }
             "flip" -> call.flip()
@@ -113,6 +128,7 @@ class MainActivity:Activity() {
     }
     private fun permit(code:Int,o:JSONObject) {
         val name=if(code==1) Manifest.permission.RECORD_AUDIO else Manifest.permission.CAMERA
+        pendingCamera=if(code==2) call.cameraConnection else null
         pending=o
         if(checkSelfPermission(name)==PackageManager.PERMISSION_GRANTED) granted(code)
         else requestPermissions(arrayOf(name),code)
@@ -120,11 +136,16 @@ class MainActivity:Activity() {
     private fun granted(code:Int) {
         val opts=pending?:return
         pending=null
-        if(foreground) { if(code==1) call.begin(false,opts) else call.camera(true) }
+        val source=pendingCamera
+        pendingCamera=null
+        if(canCapture()) {
+            if(code==1) call.begin(false,opts)
+            else if(source!=null && source===call.cameraConnection) call.camera(true)
+        }
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) granted(code)
-        else { pending=null; notice(if(code==1) "请允许麦克风权限后重试" else "相机未授权，语音继续") }
+        else { pending=null; pendingCamera=null; notice(if(code==1) "请允许麦克风权限后重试" else "相机未授权，语音继续") }
     }
     private fun keyDialog() {
         val input=EditText(this).apply {
@@ -165,10 +186,10 @@ class MainActivity:Activity() {
         if(hasFocus && ::updates.isInitialized && packageManager.canRequestPackageInstalls()) updates.install()
     }
     override fun onPause() {
-        if(!getSystemService(PowerManager::class.java).isInteractive) call.end()
+        if(!getSystemService(PowerManager::class.java).isInteractive) call.background()
         super.onPause()
     }
-    override fun onStop() { foreground=false; pending=null; call.end(); super.onStop() }
-    override fun onDestroy() { bridge=null; call.finish(""); web.destroy(); super.onDestroy() }
+    override fun onStop() { foreground=false; pending=null; pendingCamera=null; call.background(); super.onStop() }
+    override fun onDestroy() { bridge=null; call.dismiss(); call.finish(""); web.destroy(); super.onDestroy() }
     override fun onBackPressed() { if(call.busy) call.end() else emit(json("back" to true)) }
 }

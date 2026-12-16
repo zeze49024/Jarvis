@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 def verify(page, url, width, height):
     page.set_default_timeout(3000)
-    page.add_init_script("window.Jarvis={postMessage:()=>{}}")
+    page.add_init_script("window.sent=[];window.Jarvis={postMessage:v=>sent.push(JSON.parse(v).action)}")
     page.goto(url)
     page.wait_for_function("typeof Jarvis.onmessage==='function'")
 
@@ -47,6 +47,36 @@ def verify(page, url, width, height):
     snapshot("u3", text)
     emit(phase="idle")
     assert box.count() == 0
+    emit(phase="waiting", serial=2, configured=True, seconds=32)
+    assert "正在重连" in page.locator("h1").inner_text()
+    emit(phase="restoring", attempt=2)
+    assert "2 / 3" in page.locator(".intro").inner_text()
+    emit(phase="live", serial=1)
+    assert "正在重连" in page.locator("h1").inner_text()
+    page.locator(".hang").click()
+    assert page.evaluate("sent.at(-1)") == "endCall"
+    card = dict(reason="", seconds=32, mode="语音", copyable=False)
+    emit(phase="closing", summary=card)
+    report = page.locator(".report")
+    assert "等待服务端回执" in report.inner_text()
+    copy = page.get_by_text("复制字幕", exact=True).first
+    assert page.locator(".result-actions button").first.is_disabled()
+    card.update(copyable=True, usage=dict(partial=True, audio=6500, video=0))
+    emit(phase="idle", summary=card)
+    assert "部分用量" in report.inner_text() and "00:06" in report.inner_text()
+    assert "copyTranscript" not in page.evaluate("sent")
+    copy.click()
+    assert page.evaluate("sent.at(-1)") == "copyTranscript"
+    page.locator(".result-actions button").last.click()
+    assert report.count() == 0
+    assert page.evaluate("sent.at(-1)") == "dismissSummary"
+    card.update(reason="原会话已失效")
+    emit(phase="idle", summary=card)
+    assert "不会延续" in report.inner_text()
+    assert "startCall" not in page.evaluate("sent")
+
+    page.locator(".retry").click()
+    assert page.evaluate("sent.at(-1)") == "startCall"
     print("PASS", width, height)
 
 
